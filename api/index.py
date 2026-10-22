@@ -35,17 +35,17 @@ Analyze the raw links and output ONLY the formatted message blocks ready for Sla
 Templates to follow strictly:
 
 1. For Company Pages (The Nevon or CrushSVG):
-Hey @channel ! must like the new post on [Company Name] [Platform] Page, and today we will be giving red tickets and penalty to anyone who have not been interacting with our recent post and they would have to work overtime.
+Hey <!channel> ! must like the new post on [Company Name] [Platform] Page, and today we will be giving red tickets and penalty to anyone who have not been interacting with our recent post and they would have to work overtime.
 [Link]
 (Note: [Platform] must be Linkedin, Facebook, or Insta. [Company Name] is either 'The Nevon' or 'CrushSVG')
 
 2. For Nadir Bhai's LinkedIn posts:
-Hey @channel ! must like and comment on this the post on Nadir bhai Linkedin Account.
+Hey <!channel> ! must like and comment on this the post on Nadir bhai Linkedin Account.
 [Link]
 (Note: Any post mentioned as Nadir Bhai, or shortlinks like lnkd.in posted in morning/evening, must strictly use Nadir Bhai's template)
 
 3. For Ali Aun's LinkedIn posts / personal posts:
-Hey @channel ! must like and comment on this post.
+Hey <!channel> ! must like and comment on this post.
 [Link]
 
 Rules:
@@ -368,8 +368,21 @@ def detect_platform(url):
 
 def resolve_brand(url, brand_hint=None):
     if brand_hint and brand_hint != "auto":
-        return brand_hint.lower()
+        bh = str(brand_hint).lower()
+        if "ali" in bh or "personal" in bh:
+            return "ali"
+        if "nadir" in bh:
+            return "nadir"
+        if "sigsignature" in bh or "sig" in bh:
+            return "sigsignature"
+        if "crushsvg" in bh or "crush" in bh:
+            return "crushsvg"
+        if "thenevon" in bh or "nevon" in bh:
+            return "thenevon"
+        return bh
     lower = url.lower()
+    if "sigsignature" in lower or "sig-signature" in lower or "61595216736684" in lower:
+        return "sigsignature"
     if "crushsvg" in lower or "61593405728605" in lower:
         return "crushsvg"
     if "ali-aun" in lower:
@@ -436,8 +449,18 @@ def format_single_post(url, brand_hint=None):
         return f"Hey <!channel> ! must like the new post on The Nevon Linkedin Page, and today we will be giving red tickets and penalty to anyone who have not been interacting with our recent post and they would have to work overtime.\n{clean}"
 
 def format_batch_posts(urls, brand_hint=None):
-    blocks = []
+    if isinstance(urls, str):
+        urls = [urls]
+    deduped_urls = []
+    seen = set()
     for u in urls:
+        clean = u.split('|')[0].strip()
+        cleaned = clean_social_url(clean)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            deduped_urls.append(cleaned)
+    blocks = []
+    for u in deduped_urls:
         b = format_single_post(u, brand_hint)
         if b:
             blocks.append(b)
@@ -477,12 +500,18 @@ def generate_ai_reply(user_text, history_context=""):
 def post_slack_message(channel, text, thread_ts=None):
     if not BOT_TOKEN:
         return False
+    # Ensure @channel occurrences are converted to <!channel> so Slack links/tags properly
+    formatted_text = re.sub(r'(?<!<!)@channel', '<!channel>', text)
     url = "https://slack.com/api/chat.postMessage"
     headers = {
         "Authorization": f"Bearer {BOT_TOKEN}",
         "Content-Type": "application/json; charset=utf-8"
     }
-    payload = {"channel": channel, "text": text}
+    payload = {
+        "channel": channel,
+        "text": formatted_text,
+        "link_names": 1
+    }
     if thread_ts:
         payload["thread_ts"] = thread_ts
     
@@ -498,6 +527,8 @@ def post_slack_message(channel, text, thread_ts=None):
 def schedule_slack_message(channel, text, post_at_epoch):
     if not BOT_TOKEN:
         return False
+    # Ensure @channel occurrences are converted to <!channel> so Slack links/tags properly
+    formatted_text = re.sub(r'(?<!<!)@channel', '<!channel>', text)
     url = "https://slack.com/api/chat.scheduleMessage"
     headers = {
         "Authorization": f"Bearer {BOT_TOKEN}",
@@ -505,8 +536,9 @@ def schedule_slack_message(channel, text, post_at_epoch):
     }
     payload = {
         "channel": channel,
-        "text": text,
-        "post_at": post_at_epoch
+        "text": formatted_text,
+        "post_at": post_at_epoch,
+        "link_names": 1
     }
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
     try:
@@ -542,6 +574,15 @@ class handler(BaseHTTPRequestHandler):
         body = self.rfile.read(content_length).decode('utf-8')
         
         self.log_request(f"POST received: {body[:200]}...")
+
+        # Ignore Slack retries to avoid duplicate processing
+        if self.headers.get('X-Slack-Retry-Num'):
+            self.send_response(200)
+            self.send_header('Content-type', 'application/json')
+            self.send_header('X-Slack-No-Retry', '1')
+            self.end_headers()
+            self.wfile.write(json.dumps({"status": "retry_ignored"}).encode())
+            return
         
         try:
             data = json.loads(body)
@@ -586,6 +627,23 @@ class handler(BaseHTTPRequestHandler):
             self.send_header('Content-type', 'application/json')
             self.end_headers()
             self.wfile.write(json.dumps({"status": "ignored"}).encode())
+            return
+
+        # Strictly ignore non-message events (e.g. link_shared, channel_join) and empty messages
+        if event_type not in ("message", "app_mention"):
+            self.send_response(200)
+            self.send_header('Content-type', 'application/json')
+            self.send_header('X-Slack-No-Retry', '1')
+            self.end_headers()
+            self.wfile.write(json.dumps({"status": "ignored_non_message"}).encode())
+            return
+
+        if not text or not str(text).strip():
+            self.send_response(200)
+            self.send_header('Content-type', 'application/json')
+            self.send_header('X-Slack-No-Retry', '1')
+            self.end_headers()
+            self.wfile.write(json.dumps({"status": "ignored_empty_text"}).encode())
             return
             
         if ts and ts in PROCESSED_TS:
@@ -789,9 +847,21 @@ class handler(BaseHTTPRequestHandler):
                 # 5. SOCIAL BROADCASTING COMMAND
                 # ==========================================
                 elif is_admin and (has_curr_links or has_hist_links) and has_social_intent:
-                    found_urls = re.findall(r'(?:https?://[^\s<>"']+|lnkd\.in/[^\s<>"']+)', clean_slack_text(text))
+                    hint = None
+                    if "personal" in cleaned_user_text or "ali" in cleaned_user_text:
+                        hint = "ali"
+                    elif "nadir" in cleaned_user_text:
+                        hint = "nadir"
+                    elif "crushsvg" in cleaned_user_text or "crush" in cleaned_user_text:
+                        hint = "crushsvg"
+                    elif "sigsignature" in cleaned_user_text or "signature" in cleaned_user_text:
+                        hint = "sigsignature"
+                    elif "nevon" in cleaned_user_text:
+                        hint = "thenevon"
+
+                    found_urls = re.findall(r'(?:https?://[^\s<>"\'|]+|lnkd\.in/[^\s<>"\'|]+)', clean_slack_text(text))
                     if found_urls:
-                        reply = format_batch_posts(found_urls)
+                        reply = format_batch_posts(found_urls, brand_hint=hint)
                     else:
                         ai_input = f"Format and post this to social based on recent context: {text}"
                         reply = generate_ai_reply(ai_input, history)

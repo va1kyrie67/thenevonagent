@@ -64,6 +64,10 @@ def slack_api_call(endpoint, data=None):
     url = f"https://slack.com/api/{endpoint}"
     headers = {"Authorization": f"Bearer {BOT_TOKEN}"}
     if data:
+        if isinstance(data, dict):
+            data.setdefault("link_names", 1)
+            if "text" in data and isinstance(data["text"], str):
+                data["text"] = re.sub(r'(?<!<!)@channel', '<!channel>', data["text"])
         headers["Content-Type"] = "application/json; charset=utf-8"
         req = urllib.request.Request(url, data=json.dumps(data).encode("utf-8"), headers=headers)
     else:
@@ -154,18 +158,21 @@ def check_and_reply():
                 # Check for instant social link drop in DM
                 social_match = bool(re.search(r'(?:https?://|lnkd\.in/|facebook\.com/|instagram\.com/)[^\s]+', text))
                 if is_im and social_match:
-                    found_urls = re.findall(r'(?:https?://[^\s<>"']+|lnkd\.in/[^\s<>"']+)', text)
+                    found_urls = re.findall(r'(?:https?://[^\s<>"\'|]+|lnkd\.in/[^\s<>"\'|]+)', text)
                     if found_urls:
                         from social_harvester import format_batch_posts, CHANNEL_ID as SOCIAL_CID
-                        formatted = format_batch_posts(found_urls)
+                        hint = "ali" if ("personal" in text.lower() or "ali" in text.lower()) else None
+                        formatted = format_batch_posts(found_urls, brand_hint=hint)
                         slack_api_call("chat.postMessage", {
                             "channel": SOCIAL_CID,
-                            "text": formatted
+                            "text": formatted,
+                            "link_names": 1
                         })
                         reply_text = f"Maine ye post #social channel mein bhej di hai! 📢✨\n\nPreview:\n{formatted}"
                         slack_api_call("chat.postMessage", {
                             "channel": cid,
-                            "text": reply_text
+                            "text": reply_text,
+                            "link_names": 1
                         })
                         continue
 
