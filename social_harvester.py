@@ -518,8 +518,8 @@ def harvest_instagram_profile(handle, brand="auto", history=None):
             unique_links = list(dict.fromkeys(post_links))
             log(f"Found {len(unique_links)} post links on @{handle}")
             if unique_links:
-                # Check ONLY the top 2 candidates (index 0 and 1 for pinned post bypass).
-                for l in unique_links[:2]:
+                # Check top candidates (index 0 to 5 to safely bypass multiple pinned posts).
+                for l in unique_links[:6]:
                     code_m = re.search(r'/(?:p|reel)/([A-Za-z0-9_-]+)', l)
                     if code_m:
                         code = code_m.group(1)
