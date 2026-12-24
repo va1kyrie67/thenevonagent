@@ -256,8 +256,9 @@ def share(channel, start, blocks):
     """Adds blocks to this round's message, or opens a new message for the round."""
     body = "\n\n\n\n".join(blocks)
     messages = channel_messages(channel)
+    bot_user = slack("auth.test")["user_id"]  # a bot can only edit its own messages
     for message in messages:
-        if float(message["ts"]) >= start.timestamp() and message.get("bot_id") and message.get("text", "").startswith(HEADER):
+        if float(message["ts"]) >= start.timestamp() and message.get("user") == bot_user and message.get("text", "").startswith(HEADER):
             round_hours = [r[0] for r in ROUNDS if r[0] <= datetime.fromtimestamp(float(message["ts"]), PKT).hour]
             if round_hours and max(round_hours) == start.hour:
                 slack("chat.update", {"channel": channel, "ts": message["ts"], "unfurl_links": False,
