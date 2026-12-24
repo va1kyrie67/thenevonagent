@@ -272,10 +272,11 @@ def share(channel, start, blocks):
 def run(args):
     now, channel = datetime.now(PKT), os.environ.get("SLACK_SOCIAL_CHANNEL_ID", "C0B107Q0553")
     rounds = due_rounds(now)
+    messages = channel_messages(channel)
     if not rounds:
         log("No round is open now.")
+        notice(["Slack check OK. No round is open now."])
         return
-    messages = channel_messages(channel)
     everything = " ".join(m.get("text", "") for m in messages)
     ready = {}
     for start, low, high, brand, platform, title in missing(messages, rounds, args.skip):
@@ -299,14 +300,23 @@ def run(args):
         log("Dry run: nothing was sent.")
         return
     left = list(missing(channel_messages(channel), rounds, args.skip))
-    log(f"Still missing: {', '.join(t for *_, t in left) or 'nothing'}")
+    summary = f"Slack check OK. Still missing: {', '.join(t for *_, t in left) or 'nothing'}"
+    log(summary)
+    notice([summary])
     if args.alert and left and os.environ.get("SLACK_ADMIN_USER_ID"):
         lines = "\n".join(f"• {start:%I %p}: {title}" for start, *_, title in left)
         slack("chat.postMessage", {"channel": os.environ["SLACK_ADMIN_USER_ID"],
                                    "text": f"Links not found yet for today's rounds:\n{lines}"})
 
 
+def notice(lines):
+    """Shows a result on the GitHub run page."""
+    if os.environ.get("GITHUB_ACTIONS"):
+        print("::notice::" + "%0A".join(lines), flush=True)
+
+
 def probe(args):
+    results = []
     for brand, platforms in (("crushsvg", THREE), ("sigsignature", THREE), ("thenevon", SIX)):
         for platform in platforms:
             if platform in args.skip:
@@ -315,8 +325,8 @@ def probe(args):
             text = f"{brand} {platform}: " + (f"OK, {len(found)} posts, newest {max(w for _, w in found):%d %b %H:%M}"
                                               if found else "FAILED")
             log(text)
-            if os.environ.get("GITHUB_ACTIONS"):
-                print(f"::notice::{text}", flush=True)
+            results.append(text)
+    notice(results)
 
 
 def main():

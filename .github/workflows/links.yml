@@ -33,7 +33,7 @@ jobs:
         if: env.X_AUTH_TOKEN != ''
         run: pip install --quiet playwright && playwright install --with-deps --only-shell chromium
       - name: Test sources (no Slack)
-        if: github.event_name == 'push'
+        if: github.event_name != 'schedule'
         env:
           META_SYSTEM_USER_TOKEN: ${{ secrets.META_SYSTEM_USER_TOKEN }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
