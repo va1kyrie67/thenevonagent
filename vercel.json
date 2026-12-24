@@ -2,9 +2,16 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 60
+    },
+    "api/links.py": {
+      "maxDuration": 60
     }
   },
   "rewrites": [
+    {
+      "source": "/api/links",
+      "destination": "/api/links.py"
+    },
     {
       "source": "/(.*)",
       "destination": "/api/index.py"

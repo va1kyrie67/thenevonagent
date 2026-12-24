@@ -32,7 +32,10 @@ BASE = Path(__file__).resolve().parent
 GRAPH = "https://graph.facebook.com/v23.0/"
 USER_AGENT = "Mozilla/5.0 (compatible; NevonLinksBot/1.0)"
 HEADER = "Hey <!channel> Please engage with our latest posts:"
-LEAD = timedelta(minutes=30)  # a round owns posts published from 30 minutes before its start
+LEAD = timedelta(minutes=30)  # a round closes 30 minutes before the brand's next round
+# Only posts published on schedule are shared. Scheduled posts go out within a minute of the
+# round's start; anything outside these limits is an extra post and is never sent.
+EARLY, LATE = timedelta(minutes=2), timedelta(minutes=15)
 
 THREE = ["instagram", "facebook", "linkedin"]
 SIX = THREE + ["tiktok", "youtube", "x"]
@@ -51,6 +54,7 @@ BRANDS = {
                  "tiktok": "thenevon", "yt": "UC3FsYIIuZ8aEgn618MuslTg", "x": "TheNevon"},
 }
 CACHE = {}
+LINES = []
 
 
 def load_env():
@@ -65,9 +69,13 @@ def load_env():
 def log(text):
     line = f"[{datetime.now(PKT):%Y-%m-%d %H:%M:%S} PKT] {text}"
     print(line, flush=True)
-    if not os.environ.get("GITHUB_ACTIONS"):
-        with open(BASE / "links_bot.log", "a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
+    LINES.append(line)
+    if not os.environ.get("GITHUB_ACTIONS") and not os.environ.get("VERCEL"):
+        try:
+            with open(BASE / "links_bot.log", "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+        except OSError:
+            pass  # read-only disk in the cloud
 
 
 def get_json(url, headers=None, payload=None):
@@ -143,6 +151,11 @@ def from_tiktok(brand):
 
 def from_youtube(brand):
     channel = BRANDS[brand]["yt"]
+    if not os.environ.get("YOUTUBE_API_KEY"):  # YouTube's own feed needs no key
+        with urllib.request.urlopen(f"https://www.youtube.com/feeds/videos.xml?channel_id={channel}", timeout=25) as r:
+            feed = r.read().decode("utf-8")
+        return [("https://www.youtube.com/shorts/" + v, iso(t)) for v, t in
+                re.findall(r"<yt:videoId>([\w-]+)</yt:videoId>.*?<published>([^<]+)</published>", feed, re.S)]
     rows = get_json("https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&maxResults=15"
                     f"&playlistId=UU{channel[2:]}&key=" + urllib.parse.quote(os.environ["YOUTUBE_API_KEY"]))["items"]
     return [("https://www.youtube.com/shorts/" + r["contentDetails"]["videoId"],
@@ -206,9 +219,10 @@ def due_rounds(now):
     return result
 
 
-def pick(found, start, low, high, shared_text):
-    """The unshared post in the window that was published closest to the round's start."""
-    fresh = [(url, when) for url, when in found if low <= when < high and post_id(url) not in shared_text]
+def pick(found, start, shared_text):
+    """The unshared post published on time for this round, or None."""
+    fresh = [(url, when) for url, when in found
+             if start - EARLY <= when <= start + LATE and post_id(url) not in shared_text]
     return min(fresh, key=lambda item: abs(item[1] - start))[0] if fresh else None
 
 
@@ -281,11 +295,11 @@ def run(args):
     ready = {}
     for start, low, high, brand, platform, title in missing(messages, rounds, args.skip):
         found = posts(brand, platform)
-        url = pick(found, start, low, high, everything) if found else None
+        url = pick(found, start, everything) if found else None
         if url:
             ready.setdefault(start, []).append((title, url))
         elif found is not None:
-            log(f"  {title}: no new post for the {start:%I %p} round yet")
+            log(f"  {title}: no post published on time for the {start:%I %p} round")
     for start, items in ready.items():
         for title, url in items:
             log(f"  {title}: {url}")
@@ -306,7 +320,7 @@ def run(args):
     if args.alert and left and os.environ.get("SLACK_ADMIN_USER_ID"):
         lines = "\n".join(f"• {start:%I %p}: {title}" for start, *_, title in left)
         slack("chat.postMessage", {"channel": os.environ["SLACK_ADMIN_USER_ID"],
-                                   "text": f"Links not found yet for today's rounds:\n{lines}"})
+                                   "text": f"No on-time post found or readable for:\n{lines}"})
 
 
 def notice(lines):
