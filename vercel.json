@@ -9,11 +9,7 @@
   },
   "rewrites": [
     {
-      "source": "/api/links",
-      "destination": "/api/links.py"
-    },
-    {
-      "source": "/(.*)",
+      "source": "/((?!api/links).*)",
       "destination": "/api/index.py"
     }
   ]
