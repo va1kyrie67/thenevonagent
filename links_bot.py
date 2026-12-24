@@ -343,6 +343,19 @@ def probe(args):
     notice(results)
 
 
+def web_check(dry_run, alert):
+    """One check for the Vercel agent, used while the GitHub secrets are not set."""
+    CACHE.clear()
+    LINES.clear()
+    status = 200
+    try:
+        run(argparse.Namespace(dry_run=dry_run, alert=alert, skip=["x"]))
+    except Exception as error:
+        status = 500
+        log(f"Stopped: {type(error).__name__}")
+    return status, "\n".join(LINES)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true")

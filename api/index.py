@@ -550,7 +550,20 @@ def schedule_slack_message(channel, text, post_at_epoch):
         return False
 
 class handler(BaseHTTPRequestHandler):
+    def links_check(self, dry_run):
+        """Links bot (links_bot.py). GET only shows, POST sends. Takes no input from the caller."""
+        import sys
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import links_bot
+        status, text = links_bot.web_check(dry_run, "alert=1" in self.path)
+        self.send_response(status)
+        self.send_header('Content-type', 'text/plain; charset=utf-8')
+        self.end_headers()
+        self.wfile.write(text.encode())
+
     def do_GET(self):
+        if self.path.startswith('/api/links'):
+            return self.links_check(dry_run=True)
         self.send_response(200)
         self.send_header('Content-type', 'text/plain')
         self.end_headers()
@@ -570,6 +583,8 @@ class handler(BaseHTTPRequestHandler):
             pass
 
     def do_POST(self):
+        if self.path.startswith('/api/links'):
+            return self.links_check(dry_run=False)
         content_length = int(self.headers.get('Content-Length', 0))
         body = self.rfile.read(content_length).decode('utf-8')
         
