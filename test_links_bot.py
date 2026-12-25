@@ -36,7 +36,7 @@ class Day:
         if payload["channel"] == "ADMIN":
             self.dms.append(payload["text"])
         elif method == "chat.postMessage":
-            self.channel.append({"ts": str(self.now.timestamp()), "text": payload["text"], "user": "BOT"})
+            self.channel.append({"ts": f"{self.now.timestamp() + len(self.channel) / 1000:.6f}", "text": payload["text"], "user": "BOT"})
         else:
             next(m for m in self.channel if m["ts"] == payload["ts"])["text"] = payload["text"]
         return {}
@@ -113,6 +113,19 @@ class LinksBot(unittest.TestCase):
         d.run(20, 12, alert=True)
         self.assertEqual(len(d.dms), 1)  # 5 PM and 7 PM had no posts: a DM, nothing in #social
         self.assertEqual(len(d.links()), 18)
+
+
+class MissedRounds(unittest.TestCase):
+    def test_5_missed_rounds_are_sent_late_in_their_own_messages(self):
+        d = Day()
+        d.publish(0, 0, BOTH + NEVON)  # midnight extras, as on 25 Dec
+        d.publish(9, 0, BOTH)
+        d.publish(10, 0, NEVON)
+        d.publish(14, 1, NEVON)
+        for _ in range(3):
+            d.run(15, 30, skip=["x"])
+        self.assertEqual([m["text"].count("|[View") for m in d.channel], [6, 5, 5])
+        self.assertEqual(len(set(d.links())), 16)
 
 
 if __name__ == "__main__":

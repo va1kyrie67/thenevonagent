@@ -32,7 +32,6 @@ BASE = Path(__file__).resolve().parent
 GRAPH = "https://graph.facebook.com/v23.0/"
 USER_AGENT = "Mozilla/5.0 (compatible; NevonLinksBot/1.0)"
 HEADER = "Hey <!channel> Please engage with our latest posts:"
-LEAD = timedelta(minutes=30)  # a round closes 30 minutes before the brand's next round
 # Only posts published on schedule are shared. Scheduled posts go out within a minute of the
 # round's start; anything outside these limits is an extra post and is never sent.
 EARLY, LATE = timedelta(minutes=2), timedelta(minutes=15)
@@ -208,22 +207,16 @@ def posts(brand, platform):
 
 # ---------------------------------------------------------------- rounds
 def due_rounds(now):
-    """Rounds that are open now, as (start, window_from, window_to, brand, platforms)."""
-    result = []
-    for hour, brand, platforms in ROUNDS:
-        start = now.replace(hour=hour, minute=0, second=0, microsecond=0)
-        later = [h for h, b, _ in ROUNDS if b == brand and h > hour]
-        end = (start.replace(hour=min(later)) - LEAD) if later else start.replace(hour=23, minute=59)
-        if start <= now < end:
-            result.append((start, start - LEAD, end, brand, platforms))
-    return result
+    """Today's rounds that have started, as (start, brand, platforms). A late run still sends them."""
+    rounds = [(now.replace(hour=hour, minute=0, second=0, microsecond=0), brand, platforms)
+              for hour, brand, platforms in ROUNDS]
+    return [r for r in rounds if r[0] <= now]
 
 
-def pick(found, start, shared_text):
-    """The unshared post published on time for this round, or None."""
-    fresh = [(url, when) for url, when in found
-             if start - EARLY <= when <= start + LATE and post_id(url) not in shared_text]
-    return min(fresh, key=lambda item: abs(item[1] - start))[0] if fresh else None
+def on_time(found, start):
+    """URLs published on schedule for this round, closest to its start first."""
+    fits = [(abs(when - start), url) for url, when in found if start - EARLY <= when <= start + LATE]
+    return [url for _, url in sorted(fits)]
 
 
 def post_id(url):
@@ -253,74 +246,75 @@ def channel_messages(channel):
             return messages
 
 
-def is_done(messages, low, high, title):
-    return any(low.timestamp() <= float(m["ts"]) < high.timestamp() and f"*{title}*" in m.get("text", "")
-               for m in messages)
-
-
-def missing(messages, rounds, skip):
-    for start, low, high, brand, platforms in rounds:
+def review(rounds, skip, shared_text):
+    """Yields (start, title, url, state, round_urls); state is shared, ready, none or unreadable."""
+    for start, brand, platforms in rounds:
         for platform in platforms:
+            if platform in skip:
+                continue
             title = f"{BRANDS[brand]['name']} - {LABEL[platform]}"
-            if platform not in skip and not is_done(messages, low, high, title):
-                yield start, low, high, brand, platform, title
+            found = posts(brand, platform)
+            urls = on_time(found or [], start)
+            if found is None:
+                yield start, title, None, "unreadable", urls
+            elif not urls:
+                yield start, title, None, "none", urls
+            elif any(post_id(url) in shared_text for url in urls):
+                yield start, title, urls[0], "shared", urls
+            else:
+                yield start, title, urls[0], "ready", urls
 
 
-def share(channel, start, blocks):
-    """Adds blocks to this round's message, or opens a new message for the round."""
-    body = "\n\n\n\n".join(blocks)
+def channel_text(messages):
+    return " ".join(m.get("text", "") for m in messages)
+
+
+def share(channel, items, round_ids):
+    """Adds the links to this round's message, or opens a new message for the round."""
     messages = channel_messages(channel)
+    now_text = channel_text(messages)  # read again right before sending
+    blocks = [f"*{title}*\n<{url}|[View {title.rsplit(' - ', 1)[1]} Post]>"
+              for title, url in items if post_id(url) not in now_text]
+    if not blocks:
+        return "0 links, already shared"
+    body = "\n\n\n\n".join(blocks)
     bot_user = slack("auth.test")["user_id"]  # a bot can only edit its own messages
     for message in messages:
-        if float(message["ts"]) >= start.timestamp() and message.get("user") == bot_user and message.get("text", "").startswith(HEADER):
-            round_hours = [r[0] for r in ROUNDS if r[0] <= datetime.fromtimestamp(float(message["ts"]), PKT).hour]
-            if round_hours and max(round_hours) == start.hour:
-                slack("chat.update", {"channel": channel, "ts": message["ts"], "unfurl_links": False,
-                                      "text": message["text"].rstrip() + "\n\n\n\n" + body})
-                return "added to the round's message"
+        text = message.get("text", "")
+        if message.get("user") == bot_user and text.startswith(HEADER) and any(i in text for i in round_ids):
+            slack("chat.update", {"channel": channel, "ts": message["ts"], "unfurl_links": False,
+                                  "text": text.rstrip() + "\n\n\n\n" + body})
+            return f"{len(blocks)} link(s) added to the round's message"
     slack("chat.postMessage", {"channel": channel, "text": f"{HEADER}\n\n{body}", "link_names": 1,
                                "unfurl_links": False, "unfurl_media": False})
-    return "sent as a new message"
+    return f"{len(blocks)} link(s) sent as a new message"
 
 
 def run(args):
-    now, channel = datetime.now(PKT), os.environ.get("SLACK_SOCIAL_CHANNEL_ID", "C0B107Q0553")
-    rounds = due_rounds(now)
-    messages = channel_messages(channel)
-    if not rounds:
-        log("No round is open now.")
-        notice(["Slack check OK. No round is open now."])
-        return
-    everything = " ".join(m.get("text", "") for m in messages)
-    ready = {}
-    for start, low, high, brand, platform, title in missing(messages, rounds, args.skip):
-        found = posts(brand, platform)
-        url = pick(found, start, everything) if found else None
-        if url:
-            ready.setdefault(start, []).append((title, url))
-        elif found is not None:
-            log(f"  {title}: no post published on time for the {start:%I %p} round")
-    for start, items in ready.items():
-        for title, url in items:
+    channel = os.environ.get("SLACK_SOCIAL_CHANNEL_ID", "C0B107Q0553")
+    rounds = due_rounds(datetime.now(PKT))
+    text = channel_text(channel_messages(channel))
+    summary, open_items = [], []
+    for start in sorted({r[0] for r in rounds}):
+        rows = list(review([r for r in rounds if r[0] == start], args.skip, text))
+        ready = [(title, url) for _, title, url, state, _ in rows if state == "ready"]
+        for title, url in ready:
             log(f"  {title}: {url}")
-        if args.dry_run:
-            continue
-        # Read Slack again right before sending, in case the other copy just shared some of these.
-        current = " ".join(m.get("text", "") for m in channel_messages(channel))
-        blocks = [f"*{t}*\n<{u}|[View {t.rsplit(' - ', 1)[1]} Post]>" for t, u in items if post_id(u) not in current]
-        if blocks:
-            log(f"{start:%I %p} round: {len(blocks)} link(s) {share(channel, start, blocks)}.")
-    if args.dry_run:
-        log("Dry run: nothing was sent.")
-        return
-    left = list(missing(channel_messages(channel), rounds, args.skip))
-    summary = f"Slack check OK. Still missing: {', '.join(t for *_, t in left) or 'nothing'}"
-    log(summary)
-    notice([summary])
-    if args.alert and left and os.environ.get("SLACK_ADMIN_USER_ID"):
-        lines = "\n".join(f"• {start:%I %p}: {title}" for start, *_, title in left)
+        result = "nothing new"
+        if ready and args.dry_run:
+            result = f"{len(ready)} link(s) would be sent"
+        elif ready:
+            result = share(channel, ready, {post_id(u) for *_, urls in rows for u in urls})
+        gaps = [f"{title} ({'no on-time post' if state == 'none' else 'could not read'})"
+                for _, title, _, state, _ in rows if state in ("none", "unreadable")]
+        open_items += [f"{start:%I %p}: {gap}" for gap in gaps]
+        summary.append(f"{start:%I %p} round: {result}" + (f"; missing: {', '.join(gaps)}" if gaps else ""))
+    for line in summary or ["No round has started yet today."]:
+        log(line)
+    notice(["Slack check OK."] + summary)
+    if args.alert and open_items and not args.dry_run and os.environ.get("SLACK_ADMIN_USER_ID"):
         slack("chat.postMessage", {"channel": os.environ["SLACK_ADMIN_USER_ID"],
-                                   "text": f"No on-time post found or readable for:\n{lines}"})
+                                   "text": "Links not shared today:\n" + "\n".join("• " + i for i in open_items)})
 
 
 def notice(lines):
