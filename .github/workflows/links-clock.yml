@@ -29,6 +29,7 @@ jobs:
         run: |
           start() { for i in 1 2 3 4 5; do gh workflow run "$1" --ref main && return 0; sleep 20; done; return 1; }
           end=$(( $(date +%s) + 19800 ))          # next copy after 5.5 hours
+          start links.yml || echo "::warning::Could not start links.yml"   # one check right away
           while :; do
             now=$(date +%s); next=
             for day in today tomorrow; do
